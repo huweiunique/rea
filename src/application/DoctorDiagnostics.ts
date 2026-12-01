@@ -3,10 +3,15 @@ import {
   SUPPORTED_NODE_VERSION_PROSE,
   supportsJavaScriptRuntime,
 } from "../domain/runtimeVersion.js";
-import { hopperLauncherDiscovery } from "../hopperPaths/HopperLauncherDiscovery.js";
+import {
+  hopperHostSupported,
+  hopperLauncherDiscovery,
+  unsupportedHopperHostAdvice,
+} from "../hopperPaths/HopperLauncherDiscovery.js";
 import { selectedHomeDirectorySettings } from "../config/homeDirectory.js";
 import { ok, err, type Result } from "../domain/result.js";
 import { macosMajorVersion } from "../domain/macosVersion.js";
+import type { HopperReleaseError } from "./HopperReleaseFeed.js";
 import { LINUX_HOPPER_SETUP_HOSTS, supportsReaHost } from "./LinuxHopper.js";
 import { linuxHopperReleaseCacheLocationSettings } from "./LinuxHopperCacheDirectory.js";
 import { isDesktopBuildCheck } from "../domain/doctorProviderIds.js";
@@ -70,6 +75,8 @@ const collectProviderDiagnostics = async (
       (async () => {
         if (configuredHopperFailure !== undefined)
           return { hopperFailure: configuredHopperFailure };
+        if (!hopperHostSupported(providerHost.platform))
+          return { hopperFailure: unsupportedHopperHostCheck(providerHost) };
         const location = await findHopper(providerHost, configuration);
         if (!location.ok) return { hopperFailure: location.error };
         const hopperPath = location.value;
@@ -339,6 +346,20 @@ const firstExecutable = async (
   return undefined;
 };
 
+/**
+ * The Hopper provider refuses this host whatever launcher is configured, so
+ * doctor names the providers that can run here instead of Hopper setup.
+ */
+const unsupportedHopperHostCheck = (
+  host: DoctorProviderProbeHost,
+): DoctorCheck => {
+  const advice = unsupportedHopperHostAdvice(host.platform);
+  return check("hopper", false, host.configuredHopperPath ?? host.platform, {
+    remediation: `${advice.reason} ${host.configuredHopperPath === undefined ? "" : "Remove HOPPER_LAUNCHER_PATH. "}${advice.alternative}, then run rea doctor again.`,
+    classification: "unsupported_host",
+  });
+};
+
 const hopperCheck = (
   host: DoctorProviderProbeHost,
   hopperPath: string | undefined,
@@ -435,9 +456,12 @@ const optionalHopperVersionCheck = async (
     return unresolvedSettingCheck("hopper-version", cacheSetting);
   const inspected = await host.inspectLinuxHopper(hopperPath);
   const buildCheck = check("hopper-version", inspected.ok, hopperPath, {
-    remediation: unsupportedHopperRemediation(
-      host.configuredHopperPath === hopperPath,
-    ),
+    remediation: inspected.ok
+      ? ""
+      : hopperVerificationRemediation(
+          inspected.error,
+          host.configuredHopperPath === hopperPath,
+        ),
     classification:
       !inspected.ok &&
       [
@@ -531,8 +555,16 @@ const providerDoctorChecks = (
 
 const unsupportedHopperRemediation = (configured: boolean): string =>
   configured
-    ? "Check HOPPER_LAUNCHER_PATH and its publisher verification evidence. Run rea setup to install and retain an authenticated official Hopper package for offline use."
-    : "Run rea setup to install and retain an authenticated official Hopper package for offline use.";
+    ? "The configured HOPPER_LAUNCHER_PATH binary does not match the current official Linux demo or any retained authenticated package. Unset or update HOPPER_LAUNCHER_PATH in the environment that starts REA, then run rea setup --yes --install-hopper to install and retain the current authenticated build."
+    : "Run rea setup --yes --install-hopper to install and retain an authenticated official Hopper package for offline use.";
+
+const hopperVerificationRemediation = (
+  error: HopperReleaseError,
+  configured: boolean,
+): string =>
+  error.reason === "unsupported_hopper_build"
+    ? unsupportedHopperRemediation(configured)
+    : `Hopper publisher verification could not complete: ${error.message} Resolve the reported verification failure, then rerun rea doctor.`;
 
 const providerCheckName = (providerId: string, name: string): boolean =>
   name === providerId || name.startsWith(`${providerId}-`);
